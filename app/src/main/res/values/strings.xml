@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">无锁队列</string>
+    <string name="xposed_description">全局强制启用 Android 17 / ColorOS 17 无锁 MessageQueue (DeliQueue)，支持降级优化与应用排除</string>
+</resources>

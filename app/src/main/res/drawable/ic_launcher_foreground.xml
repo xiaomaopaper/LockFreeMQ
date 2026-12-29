@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Fluid ColorOS 17 lock-free stream rings -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,42 L74,42 C77.3,42 80,44.7 80,48 C80,51.3 77.3,54 74,54 L34,54 C30.7,54 28,51.3 28,48 C28,44.7 30.7,42 34,42 Z" />
+    <path
+        android:fillColor="#D9EBFF"
+        android:pathData="M42,58 L78,58 C81.3,58 84,60.7 84,64 C84,67.3 81.3,70 78,70 L42,70 C38.7,70 36,67.3 36,64 C36,60.7 38.7,58 42,58 Z" />
+    <path
+        android:fillColor="#99C7FF"
+        android:pathData="M28,28 L60,28 C63.3,28 66,30.7 66,34 C66,37.3 63.3,40 60,40 L28,40 C24.7,40 22,37.3 22,34 C22,30.7 24.7,28 28,28 Z" />
+</vector>
