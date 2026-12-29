@@ -22,7 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import io.github.lockfreemq.core.DeliQueueProbe
 import io.github.lockfreemq.core.PrefsManager
-import io.github.lockfreemq.ui.components.ColorOSFloatingNavBar
+import io.github.lockfreemq.ui.components.ColorOSLiquidGlassDock
 import io.github.lockfreemq.ui.components.NavTabItem
 import io.github.lockfreemq.ui.screens.DashboardScreen
 import io.github.lockfreemq.ui.screens.DiagnosticsScreen
@@ -95,7 +95,7 @@ private fun LockFreeMQApp(
                 )
             }
 
-            ColorOSFloatingNavBar(
+            ColorOSLiquidGlassDock(
                 tabs = tabs,
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
