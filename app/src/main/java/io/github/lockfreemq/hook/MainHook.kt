@@ -1,6 +1,7 @@
 package io.github.lockfreemq.hook
 
 import android.annotation.SuppressLint
+import android.content.pm.ApplicationInfo
 import android.os.MessageQueue
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.IXposedHookZygoteInit
@@ -172,6 +173,12 @@ class MainHook : IXposedHookZygoteInit, IXposedHookLoadPackage {
             installSelfHook(lpparam.classLoader)
         }
 
+        // System Server global hook: override USE_NEW_MESSAGEQUEUE in PlatformCompat / CompatConfig
+        // so checking ONLY "系统框架 (android)" in LSPosed applies DeliQueue globally to all apps!
+        if (lpparam.packageName == "android") {
+            installSystemServerCompatHooks(lpparam.classLoader)
+        }
+
         // Safety net: if sUseDeliQueue hasn't been initialized yet in this process, force it now
         if (HookConfig.forceDeliQueue && HookConfig.isPackageEnabled(lpparam.packageName)) {
             runCatching {
@@ -185,6 +192,65 @@ class MainHook : IXposedHookZygoteInit, IXposedHookLoadPackage {
                 }
                 logD("Loaded ${lpparam.packageName} | impl=${DeliQueueProbe.queryImplName()} | sUseDeliQueue=${useField.getBoolean(null)}")
             }
+        }
+    }
+
+    private fun installSystemServerCompatHooks(classLoader: ClassLoader) {
+        val changeId = runCatching {
+            MessageQueue::class.java.getDeclaredField("USE_NEW_MESSAGEQUEUE")
+                .apply { isAccessible = true }
+                .getLong(null)
+        }.getOrNull() ?: return
+
+        val compatCallback = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val requestedId = param.args[0] as? Long ?: return
+                if (requestedId != changeId) return
+
+                HookConfig.reload()
+                if (!HookConfig.globalEnabled || !HookConfig.forceDeliQueue) return
+
+                val appInfo = param.args[1] as? ApplicationInfo
+                val pkg = appInfo?.packageName
+                val enabled = HookConfig.isPackageEnabled(pkg)
+                param.result = enabled
+                logD("SystemServer Compat override USE_NEW_MESSAGEQUEUE -> $enabled for pkg=$pkg")
+            }
+        }
+
+        runCatching {
+            val compatConfigClass = XposedHelpers.findClass(
+                "com.android.server.compat.CompatConfig",
+                classLoader
+            )
+            XposedHelpers.findAndHookMethod(
+                compatConfigClass,
+                "isChangeEnabled",
+                Long::class.javaPrimitiveType,
+                ApplicationInfo::class.java,
+                compatCallback
+            )
+            hookedTargets.add("CompatConfig.isChangeEnabled(USE_NEW_MESSAGEQUEUE)")
+            logD("Hooked CompatConfig.isChangeEnabled in system_server (changeId=$changeId)")
+        }.onFailure {
+            XposedBridge.log("$TAG: failed to hook CompatConfig: ${it.message}")
+        }
+
+        runCatching {
+            val platformCompatClass = XposedHelpers.findClass(
+                "com.android.server.compat.PlatformCompat",
+                classLoader
+            )
+            XposedHelpers.findAndHookMethod(
+                platformCompatClass,
+                "isChangeEnabled",
+                Long::class.javaPrimitiveType,
+                ApplicationInfo::class.java,
+                compatCallback
+            )
+            hookedTargets.add("PlatformCompat.isChangeEnabled(USE_NEW_MESSAGEQUEUE)")
+        }.onFailure {
+            logD("PlatformCompat.isChangeEnabled hook skipped: ${it.message}")
         }
     }
 

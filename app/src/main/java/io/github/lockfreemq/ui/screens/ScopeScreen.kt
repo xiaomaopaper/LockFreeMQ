@@ -2,6 +2,7 @@ package io.github.lockfreemq.ui.screens
 
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,13 +38,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import io.github.lockfreemq.core.ModuleConfig
 import io.github.lockfreemq.ui.components.ColorOSCard
 import io.github.lockfreemq.ui.components.ColorOSDivider
@@ -58,6 +64,50 @@ private data class InstalledAppItem(
     val targetSdk: Int,
     val isSystem: Boolean,
 )
+
+@Composable
+private fun AppIconView(
+    packageName: String,
+    isExcluded: Boolean,
+) {
+    val context = LocalContext.current
+    val palette = ColorOSTheme.palette
+    var iconBitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(packageName) {
+        iconBitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                drawable.toBitmap(width = 96, height = 96).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(palette.secondarySurface),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = iconBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = packageName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Apps,
+                contentDescription = null,
+                tint = if (isExcluded) palette.warning else palette.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
 
 @Composable
 fun ScopeScreen(
@@ -189,7 +239,7 @@ fun ScopeScreen(
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) androidx.compose.ui.graphics.Color.White else palette.textSecondary,
+                        color = if (selected) Color.White else palette.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -236,20 +286,10 @@ fun ScopeScreen(
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(palette.secondarySurface),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Apps,
-                                            contentDescription = null,
-                                            tint = if (isExcluded) palette.warning else palette.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
+                                    AppIconView(
+                                        packageName = app.packageName,
+                                        isExcluded = isExcluded,
+                                    )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {

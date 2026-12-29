@@ -20,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import io.github.lockfreemq.core.DeliQueueProbe
 import io.github.lockfreemq.core.PrefsManager
 import io.github.lockfreemq.ui.components.ColorOSLiquidGlassDock
@@ -56,6 +59,7 @@ private fun LockFreeMQApp(
 ) {
     var config by remember { mutableStateOf(prefsManager.loadConfig()) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    val backdropLayer = rememberGraphicsLayer()
 
     val tabs = remember {
         listOf(
@@ -74,30 +78,43 @@ private fun LockFreeMQApp(
         containerColor = ColorOSTheme.palette.background,
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            when (selectedTab) {
-                0 -> DashboardScreen(
-                    config = config,
-                    probe = probeResult,
-                    isWorldReadablePrefs = prefsManager.isWorldReadable,
-                    onUpdateConfig = updateConfig,
-                    contentPadding = innerPadding,
-                )
+            // 将主页面内容录制到硬件 GraphicsLayer，供悬浮液态玻璃底栏实时采样、模糊与折射
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
+                    }
+            ) {
+                when (selectedTab) {
+                    0 -> DashboardScreen(
+                        config = config,
+                        probe = probeResult,
+                        isWorldReadablePrefs = prefsManager.isWorldReadable,
+                        onUpdateConfig = updateConfig,
+                        contentPadding = innerPadding,
+                    )
 
-                1 -> ScopeScreen(
-                    config = config,
-                    onUpdateConfig = updateConfig,
-                    contentPadding = innerPadding,
-                )
+                    1 -> ScopeScreen(
+                        config = config,
+                        onUpdateConfig = updateConfig,
+                        contentPadding = innerPadding,
+                    )
 
-                2 -> DiagnosticsScreen(
-                    probe = probeResult,
-                    contentPadding = innerPadding,
-                )
+                    2 -> DiagnosticsScreen(
+                        probe = probeResult,
+                        contentPadding = innerPadding,
+                    )
+                }
             }
 
             ColorOSLiquidGlassDock(
                 tabs = tabs,
                 selectedIndex = selectedTab,
+                backdropLayer = backdropLayer,
                 onSelect = { selectedTab = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
