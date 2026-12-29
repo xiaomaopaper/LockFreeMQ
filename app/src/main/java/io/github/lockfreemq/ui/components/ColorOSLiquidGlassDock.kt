@@ -382,7 +382,7 @@ fun ColorOSLiquidGlassDock(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@remember null
 
         val blurEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
-        val satMatrix = ColorMatrix().apply { setToSaturation(1.85f) }
+        val satMatrix = ColorMatrix().apply { setSaturation(1.85f) }
         val satEffect = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(satMatrix))
         val frosted = RenderEffect.createChainEffect(satEffect, blurEffect)
 
