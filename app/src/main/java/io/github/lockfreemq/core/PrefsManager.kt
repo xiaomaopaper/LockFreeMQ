@@ -1,8 +1,8 @@
 package io.github.lockfreemq.core
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.libxposed.service.XposedService
 
 object PrefsKeys {
     const val PREFS_NAME = "lockfreemq_prefs"
@@ -27,28 +27,35 @@ data class ModuleConfig(
 
 class PrefsManager(context: Context) {
 
-    val isWorldReadable: Boolean
-    private val prefs: SharedPreferences
+    private val localPrefs: SharedPreferences =
+        context.getSharedPreferences(PrefsKeys.PREFS_NAME, Context.MODE_PRIVATE)
 
-    init {
-        val result = openPrefs(context)
-        prefs = result.first
-        isWorldReadable = result.second
-    }
+    @Volatile
+    private var remotePrefs: SharedPreferences? = null
 
-    @SuppressLint("WorldReadableFiles")
-    @Suppress("DEPRECATION")
-    private fun openPrefs(context: Context): Pair<SharedPreferences, Boolean> {
-        return try {
-            // LSPosed New XSharedPreferences (xposedminversion >= 93) intercepts MODE_WORLD_READABLE
-            val worldPrefs = context.getSharedPreferences(PrefsKeys.PREFS_NAME, Context.MODE_WORLD_READABLE)
-            worldPrefs to true
-        } catch (_: SecurityException) {
-            context.getSharedPreferences(PrefsKeys.PREFS_NAME, Context.MODE_PRIVATE) to false
+    val isRemoteSynced: Boolean
+        get() = remotePrefs != null
+
+    fun attachService(service: XposedService?) {
+        val remote = runCatching { service?.getRemotePreferences(PrefsKeys.PREFS_NAME) }.getOrNull()
+        remotePrefs = remote
+        if (remote != null && remote.all.isEmpty() && localPrefs.all.isNotEmpty()) {
+            // Migrate any previously saved local settings into LSPosed remote prefs
+            writeToPrefs(remote, readFromPrefs(localPrefs))
         }
     }
 
     fun loadConfig(): ModuleConfig {
+        val activePrefs = remotePrefs ?: localPrefs
+        return readFromPrefs(activePrefs)
+    }
+
+    fun saveConfig(config: ModuleConfig) {
+        writeToPrefs(localPrefs, config)
+        remotePrefs?.let { writeToPrefs(it, config) }
+    }
+
+    private fun readFromPrefs(prefs: SharedPreferences): ModuleConfig {
         return ModuleConfig(
             globalEnabled = prefs.getBoolean(PrefsKeys.GLOBAL_ENABLED, true),
             forceDeliQueue = prefs.getBoolean(PrefsKeys.FORCE_DELI_QUEUE, true),
@@ -60,7 +67,7 @@ class PrefsManager(context: Context) {
         )
     }
 
-    fun saveConfig(config: ModuleConfig) {
+    private fun writeToPrefs(prefs: SharedPreferences, config: ModuleConfig) {
         prefs.edit()
             .putBoolean(PrefsKeys.GLOBAL_ENABLED, config.globalEnabled)
             .putBoolean(PrefsKeys.FORCE_DELI_QUEUE, config.forceDeliQueue)

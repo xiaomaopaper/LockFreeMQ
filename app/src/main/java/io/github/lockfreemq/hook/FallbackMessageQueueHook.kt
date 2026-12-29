@@ -1,17 +1,12 @@
 package io.github.lockfreemq.hook
 
 import android.os.MessageQueue
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import android.util.Log
+import io.github.libxposed.api.XposedInterface
 
 /**
- * Fallback optimization hook used when native Android 17 DeliQueue
+ * Fallback optimization hook (API 102) used when native Android 17 DeliQueue
  * is unavailable on the current ROM / Android version.
- *
- * Focuses on safe, crash-free latency reductions:
- * 1. Enables nativeSetSkipEpollWaitForZeroTimeout if the framework exposes it.
- * 2. Avoids redundant nativeWake calls when MessageQueue is not blocked.
  */
 object FallbackMessageQueueHook {
 
@@ -19,38 +14,38 @@ object FallbackMessageQueueHook {
     @Volatile
     private var installed = false
 
-    fun install() {
+    fun install(xposed: XposedInterface, config: HookConfig) {
         if (installed) return
         installed = true
 
-        // 1. Enable zero-timeout epoll skip on MessageQueue construction if available
         runCatching {
             val skipMethod = MessageQueue::class.java.declaredMethods.firstOrNull {
                 it.name == "setSkipEpollWaitForZeroTimeout" || it.name == "nativeSetSkipEpollWaitForZeroTimeout"
+            } ?: return@runCatching
+            skipMethod.isAccessible = true
+
+            val mPtrField = MessageQueue::class.java.getDeclaredField("mPtr").apply {
+                isAccessible = true
             }
-            if (skipMethod != null) {
-                skipMethod.isAccessible = true
-                XposedHelpers.findAndHookConstructor(
-                    MessageQueue::class.java,
-                    Boolean::class.javaPrimitiveType,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (!HookConfig.globalEnabled || !HookConfig.fallbackOptimization) return
-                            runCatching {
-                                val mPtr = XposedHelpers.getLongField(param.thisObject, "mPtr")
-                                if (mPtr != 0L) {
-                                    skipMethod.invoke(null, mPtr)
-                                }
-                            }
+            val ctor = MessageQueue::class.java.getDeclaredConstructor(Boolean::class.javaPrimitiveType)
+
+            xposed.hook(ctor).intercept { chain ->
+                val result = chain.proceed()
+                if (config.globalEnabled && config.fallbackOptimization) {
+                    runCatching {
+                        val mPtr = mPtrField.getLong(chain.thisObject)
+                        if (mPtr != 0L) {
+                            skipMethod.invoke(null, mPtr)
                         }
                     }
-                )
-                if (HookConfig.debugLog) {
-                    XposedBridge.log("$TAG: hooked MessageQueue.<init> for ${skipMethod.name}")
                 }
+                result
+            }
+            if (config.debugLog) {
+                xposed.log(Log.INFO, TAG, "Hooked MessageQueue.<init> for ${skipMethod.name}")
             }
         }.onFailure {
-            XposedBridge.log("$TAG: fallback hook skipped: ${it.message}")
+            xposed.log(Log.WARN, TAG, "Fallback hook skipped: ${it.message}")
         }
     }
 }

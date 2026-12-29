@@ -84,25 +84,9 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/**
- * 真·液态玻璃悬浮底栏（融合「底栏液态玻璃」v0.2.3 RenderEffect + AGSL 折射色散引擎
- * 与 ColorOS 17 v3.1 晶莹高光胶囊设计规范）：
- *
- * 1. 实时捕获底层滚动内容（GraphicsLayer）→ Android 原生 RenderEffect 高斯模糊 + 饱和度增强
- *    + AGSL 曲面折射着色器（CAPSULE_REFRACT_AGSL），背景卡片与文字穿过玻璃边缘时实时折射弯曲。
- * 2. 静态选中态采用晶莹纯白高光浮雕胶囊（浅色纯白微渐变 + 1dp 亮白描边；深色通透微光玻璃）。
- * 3. 长按 >= 200ms 或横向拖拽触发液态玻璃水滴放大镜：
- *    - 二阶阻尼弹簧（k=420, c=28）+ 速度拉伸形变
- *    - RenderEffect.createRuntimeShaderEffect(DROPLET_DISPERSION_AGSL, "content")
- *      对实时背景与 1.20x 放大后的 Tab 内容进行 7 波段光谱色散折射（红橙黄绿青蓝紫）
- *    - INNER_SHADOW_AGSL 内阴影景深 + TOUCH_GLOW_AGSL 触控径向高光
- *    - COUI 触觉反馈（进入 14ms + 跨项 8ms 微震动）
- */
-
 private const val LONG_PRESS_MS = 200L
 private const val DRAG_TRIGGER_DP = 10f
 
-// 1. 触控径向高光（参考「底栏液态玻璃」Shader #1201）
 private const val TOUCH_GLOW_AGSL = """
 uniform float2 size;
 uniform float alpha;
@@ -116,7 +100,6 @@ half4 main(float2 coord) {
 }
 """
 
-// 2. 玻璃内阴影景深（参考「底栏液态玻璃」Shader #1202）
 private const val INNER_SHADOW_AGSL = """
 uniform float2 size;
 uniform float radius;
@@ -137,7 +120,6 @@ half4 main(float2 coord) {
 }
 """
 
-// 3. 外槽曲面光学折射（参考「底栏液态玻璃」Shader #1203）
 private const val CAPSULE_REFRACT_AGSL = """
 uniform shader content;
 uniform float2 size;
@@ -192,7 +174,6 @@ half4 main(float2 coord) {
 }
 """
 
-// 4. 水滴放大镜 7 波段光谱色散折射（参考「底栏液态玻璃」Shader #1204）
 private const val DROPLET_DISPERSION_AGSL = """
 uniform shader content;
 uniform float2 size;
@@ -299,12 +280,12 @@ fun ColorOSLiquidGlassDock(
     val dockHeightDp = 64.dp
     val dragTriggerPx = with(density) { DRAG_TRIGGER_DP.dp.toPx() }
     val blurPx = with(density) { 18.dp.toPx() }
-    val capsuleRefractHeightPx = with(density) { 14.dp.toPx() }
-    val capsuleRefractAmountPx = with(density) { -12.dp.toPx() }
-    val dropletRefractHeightPx = with(density) { 17.5.dp.toPx() }
-    val dropletRefractAmountPx = with(density) { -15.dp.toPx() }
+    val dropletBlurPx = with(density) { 14.dp.toPx() }
+    val capsuleRefractHeightPx = with(density) { 13.dp.toPx() }
+    val capsuleRefractAmountPx = with(density) { -10.dp.toPx() }
+    val dropletRefractHeightPx = with(density) { 12.dp.toPx() }
+    val dropletRefractAmountPx = with(density) { -9.dp.toPx() }
 
-    // 100% 不透明前景色（杜绝发雾变浅）
     val inactiveColor = if (isDark) Color(0xFFB6BDC8) else Color(0xFF535D6B)
     val accentColor = palette.primary
 
@@ -315,7 +296,6 @@ fun ColorOSLiquidGlassDock(
     var touchPos by remember { mutableStateOf(Offset.Zero) }
     var hoveredIndex by remember { mutableIntStateOf(selectedIndex) }
 
-    // 二阶阻尼弹簧（k=420, c=28）
     var springCx by remember { mutableFloatStateOf(0f) }
     var springVx by remember { mutableFloatStateOf(0f) }
     var targetCx by remember { mutableFloatStateOf(0f) }
@@ -354,7 +334,6 @@ fun ColorOSLiquidGlassDock(
         }
     }
 
-    // 编译 Android 13+ 原生 AGSL 着色器
     val capsuleRefractShader = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { RuntimeShader(CAPSULE_REFRACT_AGSL) }.getOrNull()
@@ -376,7 +355,16 @@ fun ColorOSLiquidGlassDock(
         } else null
     }
 
-    // 构建外槽实时 RenderEffect 链：模糊 -> 提饱和 -> 曲面边缘折射
+    // 共享的基础磨砂 RenderEffect（模糊 + 提饱和），避免每帧重建
+    val dropletFrostedBase = remember(dropletBlurPx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@remember null
+        val blur = RenderEffect.createBlurEffect(dropletBlurPx, dropletBlurPx, Shader.TileMode.CLAMP)
+        val sat = RenderEffect.createColorFilterEffect(
+            ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.75f) })
+        )
+        RenderEffect.createChainEffect(sat, blur)
+    }
+
     val capsuleRenderEffect = remember(dockSize, blurPx, capsuleRefractShader) {
         if (dockSize.width <= 0 || dockSize.height <= 0) return@remember null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@remember null
@@ -403,22 +391,20 @@ fun ColorOSLiquidGlassDock(
         }
     }
 
-    // 外槽高通透玻璃轻染色层（让实时折射背景清晰透出）
     val glassWashBrush = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0x7A24262E), Color(0x6616181F)))
+        Brush.verticalGradient(listOf(Color(0x8824262E), Color(0x7516181F)))
     } else {
-        Brush.verticalGradient(listOf(Color(0x7AFFFFFF), Color(0x5CF4F7FC)))
+        Brush.verticalGradient(listOf(Color(0x82FFFFFF), Color(0x66F4F7FC)))
     }
-    val capsuleBorderColor = if (isDark) Color(0x33FFFFFF) else Color(0xDCFFFFFF)
-    val capsuleTopHighlight = if (isDark) Color(0x33FFFFFF) else Color(0xF2FFFFFF)
+    val capsuleBorderColor = if (isDark) Color(0x30FFFFFF) else Color(0xDCFFFFFF)
+    val capsuleTopHighlight = if (isDark) Color(0x30FFFFFF) else Color(0xF2FFFFFF)
 
-    // 静态选中晶莹纯白高光浮雕滑块（严禁淡蓝平铺底块）
     val indicatorBrush = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0x33FFFFFF), Color(0x1CFFFFFF)))
+        Brush.verticalGradient(listOf(Color(0x30FFFFFF), Color(0x18FFFFFF)))
     } else {
         Brush.verticalGradient(listOf(Color(0xF5FFFFFF), Color(0xE0F6F9FD)))
     }
-    val indicatorBorderColor = if (isDark) Color(0x45FFFFFF) else Color(0xFAFFFFFF)
+    val indicatorBorderColor = if (isDark) Color(0x3DFFFFFF) else Color(0xFAFFFFFF)
 
     Box(
         modifier = modifier
@@ -464,7 +450,7 @@ fun ColorOSLiquidGlassDock(
 
                             fun startMagnifier(atX: Float) {
                                 if (isMagnifying) return
-                                val lensW = slotW + 16.dp.toPx()
+                                val lensW = slotW + 12.dp.toPx()
                                 val cx = clampedCenterForX(atX, lensW)
                                 springCx = cx
                                 targetCx = cx
@@ -506,14 +492,13 @@ fun ColorOSLiquidGlassDock(
                                     val dx = abs(change.position.x - startPos.x)
                                     val dy = abs(change.position.y - startPos.y)
                                     if (!isMagnifying && dx > dragTriggerPx && dx > dy) {
-                                        // 横向滑动直接进入液态玻璃水滴拖拽，手感更跟手
                                         pressJob?.cancel()
                                         pressJob = null
                                         startMagnifier(change.position.x)
                                     }
                                     if (isMagnifying) {
                                         change.consume()
-                                        val lensW = slotW + 16.dp.toPx()
+                                        val lensW = slotW + 12.dp.toPx()
                                         targetW = lensW
                                         targetCx = clampedCenterForX(change.position.x, lensW)
                                         val idx = indexForX(change.position.x)
@@ -528,19 +513,18 @@ fun ColorOSLiquidGlassDock(
                     }
                 }
         ) {
-            // 1. 真·实时折射液态毛玻璃外槽
+            // 1. 实时模糊 + 曲面折射外槽
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .shadow(
-                        elevation = if (isDark) 22.dp else 16.dp,
+                        elevation = if (isDark) 20.dp else 14.dp,
                         shape = RoundedCornerShape(999.dp),
                         ambientColor = if (isDark) Color(0xAA000000) else Color(0x240F172A),
                         spotColor = if (isDark) Color(0xAA000000) else Color(0x240F172A),
                     )
                     .clip(RoundedCornerShape(999.dp))
             ) {
-                // 1a. 实时采集的底层页面 + RenderEffect（高斯模糊 + 提饱和 + AGSL 边缘折射）
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -555,7 +539,6 @@ fun ColorOSLiquidGlassDock(
                     }
                 }
 
-                // 1b. 高通透玻璃洗色层 + AGSL 内阴影景深 + 触控高光 + 顶部 1.5dp 晶莹内高光边
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -572,7 +555,7 @@ fun ColorOSLiquidGlassDock(
                             }
                             if (glowAlpha > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && touchGlowShader != null) {
                                 touchGlowShader.setFloatUniform("size", size.width, size.height)
-                                touchGlowShader.setFloatUniform("alpha", (if (isDark) 0.22f else 0.42f) * glowAlpha)
+                                touchGlowShader.setFloatUniform("alpha", (if (isDark) 0.20f else 0.40f) * glowAlpha)
                                 touchGlowShader.setFloatUniform("radius", 64.dp.toPx())
                                 touchGlowShader.setFloatUniform("position", touchPos.x, touchPos.y)
                                 drawRect(brush = ShaderBrush(touchGlowShader))
@@ -649,7 +632,6 @@ fun ColorOSLiquidGlassDock(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .graphicsLayer {
-                                    // 透镜正下方的静态文字淡出，由透镜内 1.20x 折射层接管防重影
                                     alpha = if (isMagnifying && index == hoveredIndex) 0f else 1f
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -674,25 +656,31 @@ fun ColorOSLiquidGlassDock(
                 }
             }
 
-            // 3. 长按 / 拖拽真·光学液态水滴放大镜（AGSL 7 波段色散 RenderEffect 实时折射背景 + 1.20x 放大图标）
+            // 3. 长按 / 拖拽液态玻璃水滴透镜
+            // 关键修复：
+            // (a) 透镜底层背景必须先经过高斯模糊 + 提饱和 + 7波段色散折射，彻底消除生硬锐利文字透出
+            // (b) 放大后的 Icon + Text 绘制在折射玻璃层之上，彻底消除图标在边缘被拉长变形的畸变问题
             if (isMagnifying && dockSize.width > 0 && dockSize.height > 0) {
-                val stretch = (abs(springVx) / 2800f).coerceAtMost(0.10f)
+                val stretch = (abs(springVx) / 3000f).coerceAtMost(0.08f)
                 val dropWPx = (springW * (1f + stretch)).coerceAtLeast(with(density) { 64.dp.toPx() })
-                val dropHPx = ((dockSize.height + with(density) { 10.dp.toPx() }) * (1f - stretch * 0.5f))
+                val dropHPx = ((dockSize.height + with(density) { 8.dp.toPx() }) * (1f - stretch * 0.4f))
                 val dropLeftPx = springCx - dropWPx / 2f
                 val dropTopPx = (dockSize.height - dropHPx) / 2f
 
-                val dropletEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && dropletDispersionShader != null) {
+                val dropletEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && dropletDispersionShader != null && dropletFrostedBase != null) {
                     val r = dropHPx * 0.5f
                     dropletDispersionShader.setFloatUniform("size", dropWPx, dropHPx)
                     dropletDispersionShader.setFloatUniform("offset", 0f, 0f)
                     dropletDispersionShader.setFloatUniform("cornerRadii", r, r, r, r)
                     dropletDispersionShader.setFloatUniform("refractionHeight", dropletRefractHeightPx)
                     dropletDispersionShader.setFloatUniform("refractionAmount", dropletRefractAmountPx)
-                    dropletDispersionShader.setFloatUniform("depthEffect", 0.35f)
-                    dropletDispersionShader.setFloatUniform("chromaticAberration", 1.45f)
-                    RenderEffect.createRuntimeShaderEffect(dropletDispersionShader, "content").asComposeRenderEffect()
-                } else null
+                    dropletDispersionShader.setFloatUniform("depthEffect", 0.30f)
+                    dropletDispersionShader.setFloatUniform("chromaticAberration", 0.85f)
+                    val disp = RenderEffect.createRuntimeShaderEffect(dropletDispersionShader, "content")
+                    RenderEffect.createChainEffect(disp, dropletFrostedBase).asComposeRenderEffect()
+                } else {
+                    dropletFrostedBase?.asComposeRenderEffect()
+                }
 
                 val hoveredTab = tabs[hoveredIndex.coerceIn(0, tabs.lastIndex)]
                 val lensContentColor = if (isDark) Color.White else accentColor
@@ -705,48 +693,72 @@ fun ColorOSLiquidGlassDock(
                             height = with(density) { dropHPx.toDp() },
                         )
                         .shadow(
-                            elevation = if (isDark) 20.dp else 14.dp,
+                            elevation = if (isDark) 18.dp else 12.dp,
                             shape = RoundedCornerShape(999.dp),
-                            ambientColor = if (isDark) Color(0xAA000000) else Color(0x2E0F172A),
-                            spotColor = if (isDark) Color(0xAA000000) else Color(0x2E0F172A),
+                            ambientColor = if (isDark) Color(0xAA000000) else Color(0x280F172A),
+                            spotColor = if (isDark) Color(0xAA000000) else Color(0x280F172A),
                         )
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(999.dp)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    // 3a. 经过 7 波段光谱色散折射的实时背景 + 1.20x 放大 Tab 内容
-                    Box(
+                    // 3a. 磨砂 + 7 波段边缘色散折射背景层（仅作用于底层页面，不畸变前景图标）
+                    Canvas(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 renderEffect = dropletEffect
                                 clip = true
                                 shape = RoundedCornerShape(999.dp)
+                            }
+                    ) {
+                        translate(
+                            left = -(dockTopLeftInRoot.x + dropLeftPx),
+                            top = -(dockTopLeftInRoot.y + dropTopPx),
+                        ) {
+                            drawLayer(backdropLayer)
+                        }
+                    }
+
+                    // 3b. 通透晶莹水滴玻璃层 + 内阴影景深 + 顶部镜面高光 + 清晰无畸变 1.16x 放大图标
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                if (isDark) {
+                                    Brush.verticalGradient(listOf(Color(0x52FFFFFF), Color(0x26262A34)))
+                                } else {
+                                    Brush.verticalGradient(listOf(Color(0xCCFFFFFF), Color(0xA8F5F8FD)))
+                                }
+                            )
+                            .border(
+                                width = 1.2.dp,
+                                color = if (isDark) Color(0x66DCE4F5) else Color(0xF5FFFFFF),
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .drawWithContent {
+                                drawContent()
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && innerShadowShader != null) {
+                                    innerShadowShader.setFloatUniform("size", size.width, size.height)
+                                    innerShadowShader.setFloatUniform("radius", size.height * 0.5f)
+                                    innerShadowShader.setFloatUniform("blur", 8.dp.toPx())
+                                    innerShadowShader.setFloatUniform("alpha", if (isDark) 0.24f else 0.08f)
+                                    drawRect(brush = ShaderBrush(innerShadowShader))
+                                }
+                                drawRoundRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.White.copy(alpha = if (isDark) 0.36f else 0.90f),
+                                        0.38f to Color.Transparent,
+                                    ),
+                                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                                    style = Stroke(width = 1.5.dp.toPx()),
+                                )
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        // 底层真实画面（轻微 1.12x 放大后被 AGSL 边缘折射 + 色散）
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            translate(
-                                left = -(dockTopLeftInRoot.x + dropLeftPx),
-                                top = -(dockTopLeftInRoot.y + dropTopPx),
-                            ) {
-                                drawLayer(backdropLayer)
-                            }
-                        }
-
-                        // 通透中性玻璃基底（浅色 0.58 / 深色 0.54，既通透又能衬托文字）
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    if (isDark) Color(0x8A1E2028) else Color(0x94FFFFFF)
-                                )
-                        )
-
-                        // 1.20x 居中放大 Tab（同样穿过 7 波段色散边缘）
                         Column(
                             modifier = Modifier.graphicsLayer {
-                                scaleX = 1.20f
-                                scaleY = 1.20f
+                                scaleX = 1.16f
+                                scaleY = 1.16f
                             },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
@@ -767,35 +779,6 @@ fun ColorOSLiquidGlassDock(
                             )
                         }
                     }
-
-                    // 3b. 水滴表层内阴影 + 顶部镜面高光 + 1.5dp 晶莹亮边
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .border(
-                                width = 1.2.dp,
-                                color = if (isDark) Color(0x73D6E0F5) else Color(0xF0FFFFFF),
-                                shape = RoundedCornerShape(999.dp),
-                            )
-                            .drawWithContent {
-                                drawContent()
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && innerShadowShader != null) {
-                                    innerShadowShader.setFloatUniform("size", size.width, size.height)
-                                    innerShadowShader.setFloatUniform("radius", size.height * 0.5f)
-                                    innerShadowShader.setFloatUniform("blur", 9.dp.toPx())
-                                    innerShadowShader.setFloatUniform("alpha", if (isDark) 0.28f else 0.10f)
-                                    drawRect(brush = ShaderBrush(innerShadowShader))
-                                }
-                                drawRoundRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.White.copy(alpha = if (isDark) 0.32f else 0.85f),
-                                        0.35f to Color.Transparent,
-                                    ),
-                                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
-                                    style = Stroke(width = 1.5.dp.toPx()),
-                                )
-                            }
-                    )
                 }
             }
         }

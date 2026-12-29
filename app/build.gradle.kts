@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.lockfreemq"
         minSdk = 31
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0-ColorOS17"
+        versionCode = 102
+        versionName = "1.1.0-API102"
     }
 
     buildTypes {
@@ -62,7 +62,8 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
 
-    compileOnly(libs.xposed.api)
+    compileOnly(libs.libxposed.api)
+    implementation(libs.libxposed.service)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

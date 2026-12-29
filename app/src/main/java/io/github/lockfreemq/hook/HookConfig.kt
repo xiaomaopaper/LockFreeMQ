@@ -1,40 +1,34 @@
 package io.github.lockfreemq.hook
 
-import de.robv.android.xposed.XSharedPreferences
-import io.github.lockfreemq.BuildConfig
+import android.content.SharedPreferences
+import io.github.libxposed.api.XposedInterface
 import io.github.lockfreemq.core.PrefsKeys
 
-object HookConfig {
-    private val prefs: XSharedPreferences by lazy {
-        XSharedPreferences(BuildConfig.APPLICATION_ID, PrefsKeys.PREFS_NAME).apply {
-            makeWorldReadable()
-        }
-    }
+class HookConfig(private val xposed: XposedInterface) {
 
-    fun reload() {
-        runCatching { prefs.reload() }
-    }
+    private val prefs: SharedPreferences?
+        get() = runCatching { xposed.getRemotePreferences(PrefsKeys.PREFS_NAME) }.getOrNull()
 
     val globalEnabled: Boolean
-        get() = prefs.getBoolean(PrefsKeys.GLOBAL_ENABLED, true)
+        get() = prefs?.getBoolean(PrefsKeys.GLOBAL_ENABLED, true) ?: true
 
     val forceDeliQueue: Boolean
-        get() = prefs.getBoolean(PrefsKeys.FORCE_DELI_QUEUE, true)
+        get() = prefs?.getBoolean(PrefsKeys.FORCE_DELI_QUEUE, true) ?: true
 
     val hookFeatureFlags: Boolean
-        get() = prefs.getBoolean(PrefsKeys.HOOK_FEATURE_FLAGS, true)
+        get() = prefs?.getBoolean(PrefsKeys.HOOK_FEATURE_FLAGS, true) ?: true
 
     val skipZeroTimeoutEpoll: Boolean
-        get() = prefs.getBoolean(PrefsKeys.SKIP_ZERO_TIMEOUT_EPOLL, true)
+        get() = prefs?.getBoolean(PrefsKeys.SKIP_ZERO_TIMEOUT_EPOLL, true) ?: true
 
     val fallbackOptimization: Boolean
-        get() = prefs.getBoolean(PrefsKeys.FALLBACK_OPTIMIZATION, true)
+        get() = prefs?.getBoolean(PrefsKeys.FALLBACK_OPTIMIZATION, true) ?: true
 
     val debugLog: Boolean
-        get() = prefs.getBoolean(PrefsKeys.DEBUG_LOG, false)
+        get() = prefs?.getBoolean(PrefsKeys.DEBUG_LOG, false) ?: false
 
     val excludedPackages: Set<String>
-        get() = prefs.getStringSet(PrefsKeys.EXCLUDED_PACKAGES, emptySet()) ?: emptySet()
+        get() = prefs?.getStringSet(PrefsKeys.EXCLUDED_PACKAGES, emptySet()) ?: emptySet()
 
     fun isPackageEnabled(packageName: String?): Boolean {
         if (!globalEnabled) return false

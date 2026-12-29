@@ -38,8 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lockfreemq.core.ModuleConfig
-import io.github.lockfreemq.core.ModuleStatus
 import io.github.lockfreemq.core.SystemProbeResult
+import io.github.lockfreemq.core.XposedRuntimeState
 import io.github.lockfreemq.ui.components.ColorOSCard
 import io.github.lockfreemq.ui.components.ColorOSDivider
 import io.github.lockfreemq.ui.components.ColorOSSectionHeader
@@ -50,13 +50,14 @@ import io.github.lockfreemq.ui.theme.ColorOSTheme
 fun DashboardScreen(
     config: ModuleConfig,
     probe: SystemProbeResult,
-    isWorldReadablePrefs: Boolean,
+    xposedState: XposedRuntimeState,
+    isRemoteSynced: Boolean,
     onUpdateConfig: (ModuleConfig) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val palette = ColorOSTheme.palette
-    val isActive = ModuleStatus.isModuleActive()
-    val hookMode = ModuleStatus.getActiveHookMode()
+    val isActive = xposedState.isActive
+    val hookMode = xposedState.activeModeLabel
 
     LazyColumn(
         modifier = Modifier
@@ -256,15 +257,15 @@ fun DashboardScreen(
                     Icon(
                         imageVector = Icons.Rounded.Memory,
                         contentDescription = null,
-                        tint = if (isWorldReadablePrefs) palette.success else palette.warning,
+                        tint = if (isRemoteSynced) palette.success else palette.warning,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = if (isWorldReadablePrefs) {
-                            "配置已通过 XSharedPreferences 实时同步；修改后冷重启目标应用即可生效。"
+                        text = if (isRemoteSynced) {
+                            "已通过 LSPosed API 102 RemotePreferences 实时同步配置；只需勾选「系统框架 (android)」即可全机生效。"
                         } else {
-                            "当前处于非激活预览模式，请在 LSPosed 启用模块后重启应用以开启跨进程配置同步。"
+                            "当前处于非激活预览模式，请在 LSPosed 中启用本模块并勾选「系统框架」后重启生效。"
                         },
                         color = palette.textSecondary,
                         fontSize = 12.sp,

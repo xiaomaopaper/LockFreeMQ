@@ -1,7 +1,6 @@
 package io.github.lockfreemq.ui.screens
 
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +58,8 @@ import io.github.lockfreemq.ui.theme.ColorOSTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class InstalledAppItem(
+@Immutable
+data class InstalledAppItem(
     val label: String,
     val packageName: String,
     val targetSdk: Int,
@@ -69,17 +70,23 @@ private data class InstalledAppItem(
 private fun AppIconView(
     packageName: String,
     isExcluded: Boolean,
+    iconCache: LruCache<String, ImageBitmap>,
 ) {
     val context = LocalContext.current
     val palette = ColorOSTheme.palette
-    var iconBitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
+    var iconBitmap by remember(packageName) { mutableStateOf(iconCache.get(packageName)) }
 
     LaunchedEffect(packageName) {
-        iconBitmap = withContext(Dispatchers.IO) {
+        if (iconBitmap != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
             runCatching {
                 val drawable = context.packageManager.getApplicationIcon(packageName)
-                drawable.toBitmap(width = 96, height = 96).asImageBitmap()
+                drawable.toBitmap(width = 88, height = 88).asImageBitmap()
             }.getOrNull()
+        }
+        if (loaded != null) {
+            iconCache.put(packageName, loaded)
+            iconBitmap = loaded
         }
     }
 
@@ -112,35 +119,18 @@ private fun AppIconView(
 @Composable
 fun ScopeScreen(
     config: ModuleConfig,
+    apps: List<InstalledAppItem>,
+    loading: Boolean,
+    iconCache: LruCache<String, ImageBitmap>,
     onUpdateConfig: (ModuleConfig) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val palette = ColorOSTheme.palette
-    val context = LocalContext.current
 
     var query by remember { mutableStateOf("") }
     var filterIndex by remember { mutableIntStateOf(0) }
-    var apps by remember { mutableStateOf<List<InstalledAppItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
 
-    val filters = listOf("用户应用", "已排除", "targetSdk < 37", "全部")
-
-    LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) {
-            val pm = context.packageManager
-            pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                .map { info ->
-                    InstalledAppItem(
-                        label = pm.getApplicationLabel(info).toString(),
-                        packageName = info.packageName,
-                        targetSdk = info.targetSdkVersion,
-                        isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
-                    )
-                }
-                .sortedWith(compareBy<InstalledAppItem> { it.isSystem }.thenBy { it.label.lowercase() })
-        }
-        loading = false
-    }
+    val filters = remember { listOf("用户应用", "已排除", "targetSdk < 37", "全部") }
 
     val filteredApps = remember(apps, query, filterIndex, config.excludedPackages) {
         apps.filter { app ->
@@ -184,7 +174,6 @@ fun ScopeScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // ColorOS 17 Capsule Search Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -224,7 +213,6 @@ fun ScopeScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Filter Pills
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -253,94 +241,112 @@ fun ScopeScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = palette.primary)
             }
+        } else if (filteredApps.isEmpty()) {
+            ColorOSCard {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "没有匹配的应用",
+                        color = palette.textTertiary,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
         } else {
+            // 真正的 LazyColumn 虚拟化：只组合可见区域的 ~10 行，彻底消除切换卡顿与底栏掉帧
             LazyColumn(
                 contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding() + 96.dp),
             ) {
-                item {
-                    ColorOSCard {
-                        if (filteredApps.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "没有匹配的应用",
-                                    color = palette.textTertiary,
-                                    fontSize = 14.sp,
-                                )
-                            }
-                        } else {
-                            filteredApps.forEachIndexed { index, app ->
-                                val isExcluded = app.packageName in config.excludedPackages
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val updated = config.excludedPackages.toMutableSet()
-                                            if (isExcluded) updated.remove(app.packageName) else updated.add(app.packageName)
-                                            onUpdateConfig(config.copy(excludedPackages = updated))
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    AppIconView(
-                                        packageName = app.packageName,
-                                        isExcluded = isExcluded,
+                itemsIndexed(
+                    items = filteredApps,
+                    key = { _, app -> app.packageName },
+                    contentType = { _, _ -> "app_row" },
+                ) { index, app ->
+                    val isFirst = index == 0
+                    val isLast = index == filteredApps.lastIndex
+                    val shape = RoundedCornerShape(
+                        topStart = if (isFirst) 24.dp else 0.dp,
+                        topEnd = if (isFirst) 24.dp else 0.dp,
+                        bottomStart = if (isLast) 24.dp else 0.dp,
+                        bottomEnd = if (isLast) 24.dp else 0.dp,
+                    )
+                    val isExcluded = app.packageName in config.excludedPackages
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(palette.card)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val updated = config.excludedPackages.toMutableSet()
+                                    if (isExcluded) updated.remove(app.packageName) else updated.add(app.packageName)
+                                    onUpdateConfig(config.copy(excludedPackages = updated))
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AppIconView(
+                                packageName = app.packageName,
+                                isExcluded = isExcluded,
+                                iconCache = iconCache,
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = app.label,
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = app.label,
-                                                color = palette.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                if (app.targetSdk < 37) palette.primarySoft else palette.successSoft
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(
-                                                        if (app.targetSdk < 37) palette.primarySoft else palette.successSoft
-                                                    )
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = "SDK ${app.targetSdk}",
-                                                    color = if (app.targetSdk < 37) palette.primary else palette.success,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                        }
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    ) {
                                         Text(
-                                            text = app.packageName,
-                                            color = palette.textTertiary,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            text = "SDK ${app.targetSdk}",
+                                            color = if (app.targetSdk < 37) palette.primary else palette.success,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    ColorOSSwitch(
-                                        checked = isExcluded,
-                                        onCheckedChange = { checked ->
-                                            val updated = config.excludedPackages.toMutableSet()
-                                            if (checked) updated.add(app.packageName) else updated.remove(app.packageName)
-                                            onUpdateConfig(config.copy(excludedPackages = updated))
-                                        },
-                                    )
                                 }
-                                if (index < filteredApps.lastIndex) {
-                                    ColorOSDivider()
-                                }
+                                Text(
+                                    text = app.packageName,
+                                    color = palette.textTertiary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            ColorOSSwitch(
+                                checked = isExcluded,
+                                onCheckedChange = { checked ->
+                                    val updated = config.excludedPackages.toMutableSet()
+                                    if (checked) updated.add(app.packageName) else updated.remove(app.packageName)
+                                    onUpdateConfig(config.copy(excludedPackages = updated))
+                                },
+                            )
+                        }
+                        if (!isLast) {
+                            ColorOSDivider()
                         }
                     }
                 }

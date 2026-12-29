@@ -3,19 +3,14 @@ package io.github.lockfreemq.hook
 import android.annotation.SuppressLint
 import android.content.pm.ApplicationInfo
 import android.os.MessageQueue
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.IXposedHookZygoteInit
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XC_MethodReplacement
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
-import io.github.lockfreemq.BuildConfig
+import android.util.Log
+import io.github.libxposed.api.XposedInterface
+import io.github.libxposed.api.XposedModule
+import io.github.libxposed.api.XposedModuleInterface
 import io.github.lockfreemq.core.DeliQueueProbe
-import io.github.lockfreemq.core.ModuleStatus
 
 @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-class MainHook : IXposedHookZygoteInit, IXposedHookLoadPackage {
+class MainHook : XposedModule() {
 
     companion object {
         private const val TAG = "LockFreeMQ"
@@ -23,175 +18,132 @@ class MainHook : IXposedHookZygoteInit, IXposedHookLoadPackage {
         @Volatile
         private var currentProcessPackage: String? = null
 
-        @Volatile
-        private var activeModeDescription: String = "未初始化"
-
-        @Volatile
-        private var hookedTargets: MutableList<String> = mutableListOf()
-
         private fun resolveCurrentPackage(): String? {
             currentProcessPackage?.let { return it }
             return runCatching {
                 val at = Class.forName("android.app.ActivityThread")
-                val m = at.getDeclaredMethod("currentPackageName")
-                m.invoke(null) as? String
+                at.getDeclaredMethod("currentPackageName").invoke(null) as? String
             }.getOrNull()
-        }
-
-        private fun shouldForceForCurrentProcess(): Boolean {
-            val pkg = resolveCurrentPackage()
-            return HookConfig.isPackageEnabled(pkg)
-        }
-
-        private fun logD(msg: String) {
-            if (HookConfig.debugLog) {
-                XposedBridge.log("$TAG: $msg")
-            }
         }
     }
 
-    override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
-        HookConfig.reload()
-        val hasDeliQueue = DeliQueueProbe.hasNativeDeliQueueSupport()
+    private val config: HookConfig by lazy { HookConfig(this) }
 
+    private fun shouldForceForCurrentProcess(): Boolean {
+        return config.isPackageEnabled(resolveCurrentPackage())
+    }
+
+    private fun logD(msg: String) {
+        if (config.debugLog) {
+            log(Log.INFO, TAG, msg)
+        }
+    }
+
+    override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        val hasDeliQueue = DeliQueueProbe.hasNativeDeliQueueSupport()
         if (hasDeliQueue) {
             installNativeDeliQueueHooks()
-            activeModeDescription = "DeliQueue (原生无锁)"
-        } else if (HookConfig.fallbackOptimization) {
-            FallbackMessageQueueHook.install()
-            activeModeDescription = "Fallback (降级优化)"
-            hookedTargets.add("MessageQueue.<init> (Fallback)")
-        } else {
-            activeModeDescription = "未检测到 DeliQueue"
+        } else if (config.fallbackOptimization) {
+            FallbackMessageQueueHook.install(this, config)
         }
+        logD("onModuleLoaded | process=${param.processName} | systemServer=${param.isSystemServer} | nativeDeliQueue=$hasDeliQueue")
+    }
 
-        logD("initZygote done | mode=$activeModeDescription | targets=$hookedTargets")
+    override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
+        installSystemServerCompatHooks(param.classLoader)
+    }
+
+    override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
+        if (!param.isFirstPackage) return
+        currentProcessPackage = param.packageName
+
+        if (config.forceDeliQueue && config.isPackageEnabled(param.packageName)) {
+            runCatching {
+                val mqClass = MessageQueue::class.java
+                val initField = mqClass.getDeclaredField("sUseDeliQueueInitialized").apply { isAccessible = true }
+                val useField = mqClass.getDeclaredField("sUseDeliQueue").apply { isAccessible = true }
+                if (!initField.getBoolean(null)) {
+                    useField.setBoolean(null, true)
+                    logD("Early-set sUseDeliQueue=true in onPackageReady(${param.packageName})")
+                }
+                logD("Ready ${param.packageName} | impl=${DeliQueueProbe.queryImplName()} | sUseDeliQueue=${useField.getBoolean(null)}")
+            }
+        }
     }
 
     private fun installNativeDeliQueueHooks() {
         val mqClass = MessageQueue::class.java
 
-        // 1. Hook MessageQueue.computeUseDeliQueue(boolean) -> always true when enabled
+        // 1. MessageQueue.computeUseDeliQueue(boolean) -> true
         runCatching {
-            XposedHelpers.findAndHookMethod(
-                mqClass,
-                "computeUseDeliQueue",
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (HookConfig.forceDeliQueue && shouldForceForCurrentProcess()) {
-                            param.result = true
-                            logD("computeUseDeliQueue forced -> true (pkg=${resolveCurrentPackage()})")
-                        }
-                    }
+            val method = mqClass.getDeclaredMethod("computeUseDeliQueue", Boolean::class.javaPrimitiveType)
+            hook(method).intercept { chain ->
+                if (config.forceDeliQueue && shouldForceForCurrentProcess()) {
+                    logD("computeUseDeliQueue forced -> true (pkg=${resolveCurrentPackage()})")
+                    return@intercept true
                 }
-            )
-            hookedTargets.add("MessageQueue.computeUseDeliQueue(boolean)")
+                chain.proceed()
+            }
         }.onFailure {
-            XposedBridge.log("$TAG: failed to hook computeUseDeliQueue: ${it.message}")
+            log(Log.WARN, TAG, "Failed to hook computeUseDeliQueue: ${it.message}")
         }
 
-        // 2. Hook MessageQueue.setUseDeliQueue(boolean) -> override false to true before Looper init
+        // 2. MessageQueue.setUseDeliQueue(boolean) -> force args[0] = true
         runCatching {
-            XposedHelpers.findAndHookMethod(
-                mqClass,
-                "setUseDeliQueue",
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (HookConfig.forceDeliQueue && shouldForceForCurrentProcess()) {
-                            val original = param.args[0] as? Boolean ?: false
-                            if (!original) {
-                                param.args[0] = true
-                                logD("setUseDeliQueue(false -> true) for pkg=${resolveCurrentPackage()}")
-                            }
-                        }
+            val method = mqClass.getDeclaredMethod("setUseDeliQueue", Boolean::class.javaPrimitiveType)
+            hook(method).intercept { chain ->
+                if (config.forceDeliQueue && shouldForceForCurrentProcess()) {
+                    val original = chain.getArg(0) as? Boolean ?: false
+                    if (!original) {
+                        logD("setUseDeliQueue(false -> true) for pkg=${resolveCurrentPackage()}")
+                        return@intercept chain.proceed(arrayOf(true))
                     }
                 }
-            )
-            hookedTargets.add("MessageQueue.setUseDeliQueue(boolean)")
+                chain.proceed()
+            }
         }.onFailure {
-            XposedBridge.log("$TAG: failed to hook setUseDeliQueue: ${it.message}")
+            log(Log.WARN, TAG, "Failed to hook setUseDeliQueue: ${it.message}")
         }
 
-        // 3. Hook AOSP hidden FeatureFlag: Flags.useConcurrentMessageQueueInApps() -> true
+        // 3. AOSP FeatureFlag: Flags.useConcurrentMessageQueueInApps() -> true
         runCatching {
             val flagsClass = Class.forName(
                 "com.android.internal.hidden_from_bootclasspath.android.os.Flags"
             )
-            XposedHelpers.findAndHookMethod(
-                flagsClass,
-                "useConcurrentMessageQueueInApps",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (HookConfig.hookFeatureFlags && shouldForceForCurrentProcess()) {
-                            param.result = true
-                        }
-                    }
+            val method = flagsClass.getDeclaredMethod("useConcurrentMessageQueueInApps")
+            hook(method).intercept { chain ->
+                if (config.hookFeatureFlags && shouldForceForCurrentProcess()) {
+                    return@intercept true
                 }
-            )
-            hookedTargets.add("Flags.useConcurrentMessageQueueInApps()")
+                chain.proceed()
+            }
         }.onFailure {
             logD("Flags.useConcurrentMessageQueueInApps not hooked: ${it.message}")
         }
 
-        // 4. Hook MessageQueue.<init>(boolean) -> apply zero-timeout epoll skip if enabled
+        // 4. MessageQueue.<init>(boolean) -> enable skipZeroTimeoutEpoll
         runCatching {
             val skipMethod = mqClass.getDeclaredMethod(
                 "setSkipEpollWaitForZeroTimeout",
                 Long::class.javaPrimitiveType
             ).apply { isAccessible = true }
+            val mPtrField = mqClass.getDeclaredField("mPtr").apply { isAccessible = true }
+            val ctor = mqClass.getDeclaredConstructor(Boolean::class.javaPrimitiveType)
 
-            XposedHelpers.findAndHookConstructor(
-                mqClass,
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (HookConfig.skipZeroTimeoutEpoll && shouldForceForCurrentProcess()) {
-                            runCatching {
-                                val mPtr = XposedHelpers.getLongField(param.thisObject, "mPtr")
-                                if (mPtr != 0L) {
-                                    skipMethod.invoke(null, mPtr)
-                                }
-                            }
+            hook(ctor).intercept { chain ->
+                val result = chain.proceed()
+                if (config.skipZeroTimeoutEpoll && shouldForceForCurrentProcess()) {
+                    runCatching {
+                        val mPtr = mPtrField.getLong(chain.thisObject)
+                        if (mPtr != 0L) {
+                            skipMethod.invoke(null, mPtr)
                         }
                     }
                 }
-            )
-            hookedTargets.add("MessageQueue.setSkipEpollWaitForZeroTimeout(long)")
+                result
+            }
         }.onFailure {
             logD("setSkipEpollWaitForZeroTimeout not hooked: ${it.message}")
-        }
-    }
-
-    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        currentProcessPackage = lpparam.packageName
-        HookConfig.reload()
-
-        // Self-hook so the LockFreeMQ UI can display real-time LSPosed status
-        if (lpparam.packageName == BuildConfig.APPLICATION_ID) {
-            installSelfHook(lpparam.classLoader)
-        }
-
-        // System Server global hook: override USE_NEW_MESSAGEQUEUE in PlatformCompat / CompatConfig
-        // so checking ONLY "系统框架 (android)" in LSPosed applies DeliQueue globally to all apps!
-        if (lpparam.packageName == "android") {
-            installSystemServerCompatHooks(lpparam.classLoader)
-        }
-
-        // Safety net: if sUseDeliQueue hasn't been initialized yet in this process, force it now
-        if (HookConfig.forceDeliQueue && HookConfig.isPackageEnabled(lpparam.packageName)) {
-            runCatching {
-                val mqClass = MessageQueue::class.java
-                val initField = mqClass.getDeclaredField("sUseDeliQueueInitialized").apply { isAccessible = true }
-                val useField = mqClass.getDeclaredField("sUseDeliQueue").apply { isAccessible = true }
-                val initialized = initField.getBoolean(null)
-                if (!initialized) {
-                    useField.setBoolean(null, true)
-                    logD("Early-set sUseDeliQueue=true in handleLoadPackage(${lpparam.packageName})")
-                }
-                logD("Loaded ${lpparam.packageName} | impl=${DeliQueueProbe.queryImplName()} | sUseDeliQueue=${useField.getBoolean(null)}")
-            }
         }
     }
 
@@ -202,79 +154,43 @@ class MainHook : IXposedHookZygoteInit, IXposedHookLoadPackage {
                 .getLong(null)
         }.getOrNull() ?: return
 
-        val compatCallback = object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                val requestedId = param.args[0] as? Long ?: return
-                if (requestedId != changeId) return
+        val interceptor = XposedInterface.Hooker { chain ->
+            val requestedId = chain.getArg(0) as? Long ?: return@Hooker chain.proceed()
+            if (requestedId != changeId) return@Hooker chain.proceed()
 
-                HookConfig.reload()
-                if (!HookConfig.globalEnabled || !HookConfig.forceDeliQueue) return
-
-                val appInfo = param.args[1] as? ApplicationInfo
-                val pkg = appInfo?.packageName
-                val enabled = HookConfig.isPackageEnabled(pkg)
-                param.result = enabled
-                logD("SystemServer Compat override USE_NEW_MESSAGEQUEUE -> $enabled for pkg=$pkg")
+            if (!config.globalEnabled || !config.forceDeliQueue) {
+                return@Hooker chain.proceed()
             }
+            val appInfo = chain.getArg(1) as? ApplicationInfo
+            val pkg = appInfo?.packageName
+            val enabled = config.isPackageEnabled(pkg)
+            logD("SystemServer Compat USE_NEW_MESSAGEQUEUE -> $enabled for pkg=$pkg")
+            enabled
         }
 
         runCatching {
-            val compatConfigClass = XposedHelpers.findClass(
-                "com.android.server.compat.CompatConfig",
-                classLoader
-            )
-            XposedHelpers.findAndHookMethod(
-                compatConfigClass,
+            val compatConfigClass = classLoader.loadClass("com.android.server.compat.CompatConfig")
+            val method = compatConfigClass.getDeclaredMethod(
                 "isChangeEnabled",
                 Long::class.javaPrimitiveType,
-                ApplicationInfo::class.java,
-                compatCallback
+                ApplicationInfo::class.java
             )
-            hookedTargets.add("CompatConfig.isChangeEnabled(USE_NEW_MESSAGEQUEUE)")
-            logD("Hooked CompatConfig.isChangeEnabled in system_server (changeId=$changeId)")
+            hook(method).intercept(interceptor)
+            log(Log.INFO, TAG, "Hooked CompatConfig.isChangeEnabled in system_server (changeId=$changeId)")
         }.onFailure {
-            XposedBridge.log("$TAG: failed to hook CompatConfig: ${it.message}")
+            log(Log.WARN, TAG, "Failed to hook CompatConfig: ${it.message}")
         }
 
         runCatching {
-            val platformCompatClass = XposedHelpers.findClass(
-                "com.android.server.compat.PlatformCompat",
-                classLoader
-            )
-            XposedHelpers.findAndHookMethod(
-                platformCompatClass,
+            val platformCompatClass = classLoader.loadClass("com.android.server.compat.PlatformCompat")
+            val method = platformCompatClass.getDeclaredMethod(
                 "isChangeEnabled",
                 Long::class.javaPrimitiveType,
-                ApplicationInfo::class.java,
-                compatCallback
+                ApplicationInfo::class.java
             )
-            hookedTargets.add("PlatformCompat.isChangeEnabled(USE_NEW_MESSAGEQUEUE)")
+            hook(method).intercept(interceptor)
         }.onFailure {
             logD("PlatformCompat.isChangeEnabled hook skipped: ${it.message}")
-        }
-    }
-
-    private fun installSelfHook(classLoader: ClassLoader) {
-        runCatching {
-            val statusClass = XposedHelpers.findClass(ModuleStatus::class.java.name, classLoader)
-            XposedHelpers.findAndHookMethod(
-                statusClass,
-                "isModuleActive",
-                XC_MethodReplacement.returnConstant(true)
-            )
-            XposedHelpers.findAndHookMethod(
-                statusClass,
-                "getActiveHookMode",
-                XC_MethodReplacement.returnConstant(activeModeDescription)
-            )
-            val summary = if (hookedTargets.isEmpty()) "无活跃 Hook 点" else hookedTargets.joinToString("\n")
-            XposedHelpers.findAndHookMethod(
-                statusClass,
-                "getHookedTargetsSummary",
-                XC_MethodReplacement.returnConstant(summary)
-            )
-        }.onFailure {
-            XposedBridge.log("$TAG: self-hook failed: ${it.message}")
         }
     }
 }

@@ -36,8 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lockfreemq.core.BenchmarkResult
 import io.github.lockfreemq.core.DeliQueueProbe
-import io.github.lockfreemq.core.ModuleStatus
 import io.github.lockfreemq.core.SystemProbeResult
+import io.github.lockfreemq.core.XposedRuntimeState
 import io.github.lockfreemq.ui.components.ColorOSCard
 import io.github.lockfreemq.ui.components.ColorOSDivider
 import io.github.lockfreemq.ui.components.ColorOSKeyValueRow
@@ -51,6 +51,7 @@ import java.util.Locale
 @Composable
 fun DiagnosticsScreen(
     probe: SystemProbeResult,
+    xposedState: XposedRuntimeState,
     contentPadding: PaddingValues,
 ) {
     val palette = ColorOSTheme.palette
@@ -244,10 +245,10 @@ fun DiagnosticsScreen(
 
         // Active Hook Targets Card
         item {
-            ColorOSSectionHeader("已挂钩目标 (LSPosed)")
+            ColorOSSectionHeader("LSPosed 服务与作用域 (API 102)")
             ColorOSCard {
                 Text(
-                    text = ModuleStatus.getHookedTargetsSummary(),
+                    text = xposedState.scopeSummary,
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 20.sp,
