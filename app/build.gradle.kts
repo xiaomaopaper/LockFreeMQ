@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "io.github.lockfreemq"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.github.lockfreemq"
         minSdk = 31
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 102
         versionName = "1.1.0-API102"
     }
